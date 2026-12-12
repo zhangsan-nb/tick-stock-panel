@@ -96,9 +96,9 @@ jobs:
           "
 
       - uses: astral-sh/setup-uv@v3
-      - name: 构建五份公开引擎 wheel
+      - name: 构建仓内四份公开引擎 wheel
         run: |
-          for package in tivelo-contracts tivelo-data tivelo-market-cn tivelo-backtest tivelo-extensions; do
+          for package in tivelo-contracts tivelo-data tivelo-market-cn tivelo-extensions; do
             uv build --wheel --out-dir dist/tivelo-public-wheels "packages/$package"
           done
       - uses: actions/upload-artifact@v4
@@ -178,7 +178,7 @@ jobs:
         run: >-
           uv run --no-sync python -c
           "import os, pathlib, subprocess, sys; wheels = sorted(pathlib.Path(os.environ['WHEELHOUSE']).glob('*.whl'));
-          assert len(wheels) == 5; subprocess.run(['uv', 'pip', 'install', '--python', sys.executable, '--no-deps', '--reinstall', *map(str, wheels)], check=True)"
+          assert len(wheels) == 4; subprocess.run(['uv', 'pip', 'install', '--python', sys.executable, '--no-deps', '--reinstall', *map(str, wheels)], check=True)"
 
       - name: 安装 GTK 和 WebKit (Linux)
         if: matrix.platform == 'linux'

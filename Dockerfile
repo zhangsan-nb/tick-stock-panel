@@ -9,7 +9,8 @@ ARG BACKEND_EXTRAS=
 ARG CODEX_CLI_VERSION=0.144.3
 
 # === Stage 1: 前端构建 ===
-FROM node:20-alpine AS frontend-builder
+# 只向运行镜像复制静态 dist，在构建机上编译一次，避免用 QEMU 运行 pnpm。
+FROM --platform=$BUILDPLATFORM node:20-alpine AS frontend-builder
 ARG USE_CN_MIRROR=1
 ARG NPM_REGISTRY=https://registry.npmmirror.com
 WORKDIR /build

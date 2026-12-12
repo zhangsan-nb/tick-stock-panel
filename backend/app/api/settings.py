@@ -702,6 +702,7 @@ def get_preferences() -> dict:
         "webhook_default_channels": preferences.get_webhook_default_channels(),
         "minute_intraday_refresh": preferences.get_minute_intraday_refresh(),
         "stock_preview_daily_bars": preferences.get_stock_preview_daily_bars(),
+        "stock_preview_periods": preferences.get_stock_preview_periods(),
         "stock_info_bar_layout": preferences.load().get("stock_info_bar_layout"),
         "minute_intraday_refresh_interval": preferences.get_minute_intraday_refresh_interval(),
         "monitor_ext_fields": preferences.get_monitor_ext_fields(),
@@ -1120,16 +1121,32 @@ def get_screener_result_columns() -> dict:
 
 
 class StockPreviewPrefsIn(BaseModel):
-    stock_preview_daily_bars: int = Field(strict=True, ge=1, le=STOCK_PREVIEW_DAILY_BARS_MAX)
+    stock_preview_daily_bars: int | None = Field(
+        default=None, strict=True, ge=1, le=STOCK_PREVIEW_DAILY_BARS_MAX
+    )
+    stock_preview_periods: dict | None = None
 
 
 @router.put("/preferences/stock-preview")
 def update_stock_preview_preferences(req: StockPreviewPrefsIn) -> dict:
-    """保存个股详情的日 K 首屏根数。"""
+    """保存个股详情默认配置（日 K 首屏根数与周期配置）。"""
     from app.services import preferences
 
-    updates = req.model_dump()
-    preferences.save(updates)
+    updates: dict = {}
+    if req.stock_preview_daily_bars is not None:
+        updates["stock_preview_daily_bars"] = req.stock_preview_daily_bars
+    with preferences.mutation():
+        if req.stock_preview_periods is not None:
+            periods = req.stock_preview_periods
+            if periods and periods.keys() <= preferences.STOCK_PREVIEW_SIDE_PANEL_FIELDS:
+                periods = {**preferences.get_stock_preview_periods(), **periods}
+            try:
+                updates["stock_preview_periods"] = preferences.validate_stock_preview_periods(periods)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if not updates:
+            raise HTTPException(status_code=422, detail="至少需要提供一项个股详情配置")
+        preferences.save(updates)
     return updates
 
 

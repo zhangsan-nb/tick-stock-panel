@@ -58,7 +58,6 @@ _FINAL_CONFIRM_SLACK_MS = 5_000
 _FINAL_BOUNDARY = {"morning_final": dt_time(11, 30), "close_final": dt_time(15, 0)}
 _FINAL_DEADLINE = {"morning_final": dt_time(12, 10), "close_final": dt_time(15, 30)}
 _DISK_FLUSH_INTERVAL_S = 60.0
-_MARKET_STRATEGY_INTERVAL_S = 20.0
 _ENRICHED_WARMUP_RETRY_S = 60.0
 
 
@@ -1529,10 +1528,7 @@ class QuoteService:
             # 集合竞价窗口(9:25:30~9:30)只跑策略类规则: 策略读 9:25 定型盘口径正确,
             # 价格/信号/板块/异动轮依赖连续竞价行情, 盘前评估会拿指示价误触发。
             auction_only = auction_strategy_window and not in_continuous
-            evaluation_options = {
-                "rule_types": frozenset({"strategy"}) if auction_only else None,
-                "market_strategy_interval": None if auction_only else _MARKET_STRATEGY_INTERVAL_S,
-            }
+            rule_types = frozenset({"strategy"}) if auction_only else None
 
             # 通用监控规则评估 (统一引擎: signal/price/market/strategy)
             if self._app_state:
@@ -1555,7 +1551,7 @@ class QuoteService:
                         if engine.has_rule_type("volume_delta"):
                             eval_df = self._inject_volume_delta(eval_df)
                         eval_df = self._inject_intraday_signals(eval_df, engine, "stock")
-                        rule_events = engine.evaluate(eval_df, asset_type="stock", **evaluation_options)
+                        rule_events = engine.evaluate(eval_df, asset_type="stock", rule_types=rule_types)
                         if engine.consume_strategy_result_updates():
                             self.notify_strategy_results_updated()
                     # 集合竞价窗口只跑策略规则: 板块/异动/日期轮都依赖连续竞价行情,
@@ -1600,7 +1596,7 @@ class QuoteService:
                             if not etf_enriched.is_empty() and etf_date == cn_today():
                                 etf_enriched = self._inject_intraday_signals(etf_enriched, engine, "etf")
                                 rule_events = rule_events + engine.evaluate(
-                                    etf_enriched, asset_type="etf", reset_strategy_results=False, **evaluation_options,
+                                    etf_enriched, asset_type="etf", reset_strategy_results=False, rule_types=rule_types,
                                 )
                         except Exception as e:  # noqa: BLE001
                             logger.warning("ETF 监控评估失败 (不影响股票告警): %s", e)
@@ -1613,7 +1609,7 @@ class QuoteService:
                             if not index_enriched.is_empty() and index_date == cn_today():
                                 index_enriched = self._inject_intraday_signals(index_enriched, engine, "index")
                                 rule_events = rule_events + engine.evaluate(
-                                    index_enriched, asset_type="index", reset_strategy_results=False, **evaluation_options,
+                                    index_enriched, asset_type="index", reset_strategy_results=False, rule_types=rule_types,
                                 )
                         except Exception as e:  # noqa: BLE001
                             logger.warning("指数监控评估失败 (不影响股票/ETF 告警): %s", e)

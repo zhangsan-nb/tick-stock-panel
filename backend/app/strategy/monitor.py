@@ -332,7 +332,6 @@ class MonitorRuleEngine:
         self._date_eval_day: str | None = None
         self._date_eval_rules_version = -1
         self._rules_version = 0  # set/add/remove/clear 递增, 供 date 缓存失效
-        self._market_strategy_eval: dict[str, tuple[_dt.date, int, float]] = {}
         self._strategy_engine = None  # 延迟注入, type=strategy 规则用它跑策略
         # symbol → 股票名 (enriched DataFrame 已 drop name 列, 触发时从此映射回填)
         self._name_map: dict[str, str] = {}
@@ -399,7 +398,6 @@ class MonitorRuleEngine:
         self._building_strategy_results = {}
         self._latest_strategy_result_ids.clear()
         self._active_matrix_snapshots.clear()
-        self._market_strategy_eval.clear()
 
     def set_history_loader(self, fn) -> None:
         """注入历史窗口加载器, 用于声明 filter_history 的策略跑实时监控。
@@ -561,7 +559,6 @@ class MonitorRuleEngine:
     def invalidate_daily_asset(self, asset_type: str) -> None:
         """历史价格修正后失效计算快照; 保留告警去重和入选池, 避免重复通知。"""
         self._active_matrix_snapshots.pop(asset_type, None)
-        self._market_strategy_eval.pop(asset_type, None)
         if asset_type == "stock":
             self._latest_strategy_results = {}
             self._building_strategy_results = {}
@@ -608,8 +605,7 @@ class MonitorRuleEngine:
 
     def evaluate(self, df: pl.DataFrame, asset_type: str = "stock",
                  reset_strategy_results: bool = True,
-                 rule_types: frozenset[str] | None = None, *,
-                 market_strategy_interval: float | None = None) -> list[dict]:
+                 rule_types: frozenset[str] | None = None) -> list[dict]:
         """行情更新后评估规则。
 
         按 asset_type 只评估匹配资产类型的规则; ETF 规则应传 ETF enriched 快照。
@@ -622,7 +618,6 @@ class MonitorRuleEngine:
             reset_strategy_results: 是否重置策略结果缓存 (多轮评估时仅首轮 True)
             rule_types: 只评估这些类型的规则 (None=全部)。集合竞价窗口内传
                 frozenset({"strategy"}), 避免价格类规则拿竞价指示价触发。
-            market_strategy_interval: 全市场策略规则的最短评估间隔（秒）。None 表示每轮评估。
         Returns:
             触发的 AlertEvent dict 列表 (含 ts/rule_id/source/type/symbol/...)
         """
@@ -638,8 +633,7 @@ class MonitorRuleEngine:
 
         now = time.time()
         events: list[dict] = []
-        # 同一份快照同时驱动矩阵准备和规则评估，限频跳过时也不准备矩阵。
-        rules_version = self._rules_version
+        # 每轮行情都用同一份规则快照准备矩阵并评估，避免期间增删规则导致结果不一致。
         rules = {
             rule_id: rule for rule_id, rule in list(self._rules.items())
             if rule.get("enabled", True)
@@ -647,24 +641,6 @@ class MonitorRuleEngine:
             and (rule_types is None or rule.get("type", "signal") in rule_types)
             and rule.get("type") not in {"sector", "abnormal", "date"}
         }
-        deferred_strategies: set[str] = set()
-        if market_strategy_interval is not None:
-            market_rules = {
-                rule_id: rule for rule_id, rule in rules.items()
-                if rule.get("type") == "strategy" and rule.get("scope") == "all"
-            }
-            if market_rules:
-                session = (cn_today(), rules_version)
-                tick = time.monotonic()
-                last = self._market_strategy_eval.get(asset_type)
-                if last is not None and last[:2] == session and tick - last[2] < market_strategy_interval:
-                    for rule_id, rule in market_rules.items():
-                        del rules[rule_id]
-                        sid = rule.get("strategy_id")
-                        if sid:
-                            deferred_strategies.add(sid)
-                else:
-                    self._market_strategy_eval[asset_type] = (*session, tick)
         # 原子化: reset 轮 (股票轮) 时先把本轮结果写到临时容器, 算完后一次性替换
         # _latest_strategy_results。这样 /cached 并发读取永远拿到完整结果,
         # 不会在「清空 → 逐个回填」窗口里读到空中间态 (曾导致策略页闪烁)。
@@ -752,13 +728,6 @@ class MonitorRuleEngine:
                 events.extend(self._evaluate_rule(df, rule, now))
             except Exception as e:
                 logger.warning("规则评估失败 %s: %s", rule_id, e)
-
-        if reset_strategy_results:
-            for sid in deferred_strategies:
-                latest = self._latest_strategy_results.get(sid)
-                if latest is not None:
-                    self._building_strategy_results[sid] = latest
-                    self._latest_strategy_result_ids.discard(sid)
 
         # 一次性提交本轮结果 (原子替换): /cached 读方要么拿到上一轮完整结果,
         # 要么拿到本轮完整结果, 不会读到空中间态。

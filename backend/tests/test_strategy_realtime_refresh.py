@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import polars as pl
 
@@ -135,6 +135,77 @@ def test_failed_or_skipped_strategy_does_not_mark_result_refresh():
     assert skipped.consume_strategy_result_updates() is False
 
 
+def test_market_strategy_cadence_preserves_cached_rows_and_price_rules(monkeypatch):
+    monitor = MonitorRuleEngine()
+    strategies = SimpleNamespace(
+        get=lambda sid: SimpleNamespace(
+            execution_backend="matrix_native" if sid == "strategy_1" else "polars_expr",
+            filter_history_fn=None,
+        ),
+        required_history_bars=lambda *_a, **_kw: 1,
+        prepare_realtime_matrix=Mock(return_value=object()),
+        run=Mock(return_value=SimpleNamespace(total=0, rows=[])),
+    )
+    monitor.set_strategy_engine(strategies)
+    monitor.set_history_loader(lambda *_a: pl.DataFrame())
+    price_rule = {
+        "id": "price", "type": "price", "scope": "all", "cooldown_seconds": 0,
+        "conditions": [{"field": "close", "op": ">=", "value": 9}],
+    }
+    monitor.set_rules([_strategy_rule(), dict(_strategy_rule("symbols"), id="scoped", strategy_id="scoped"), price_rule])
+    tick = 100.0
+    monkeypatch.setattr("app.strategy.monitor.time.monotonic", lambda: tick)
+
+    def evaluate():
+        assert [event["rule_id"] for event in monitor.evaluate(_quote_df(), market_strategy_interval=20)] == ["price"]
+
+    evaluate()
+    cached = monitor.latest_strategy_results()["strategy_1"]
+    assert strategies.prepare_realtime_matrix.call_count == 1
+    assert monitor.consume_strategy_result_updates()
+
+    tick += 6
+    evaluate()
+    assert [call.args[0] for call in strategies.run.call_args_list] == ["strategy_1", "scoped", "scoped"]
+    assert strategies.prepare_realtime_matrix.call_count == 1
+    assert monitor.latest_strategy_results()["strategy_1"] is cached
+
+    tick += 14
+    evaluate()
+    assert strategies.prepare_realtime_matrix.call_count == 2
+    assert monitor.latest_strategy_results()["strategy_1"] is not cached
+
+    monitor.remove_rule("scoped")
+    evaluate()
+    assert strategies.prepare_realtime_matrix.call_count == 3
+    assert "scoped" not in monitor.latest_strategy_results()
+
+
+def test_auction_strategy_runs_on_each_quote_and_keeps_continuous_cadence(monkeypatch):
+    engine = MonitorRuleEngine()
+    engine.set_rules([_strategy_rule()])
+    strategies = _EmptyResultStrategyEngine()
+    monkeypatch.setattr(strategies, "run", Mock(wraps=strategies.run))
+    engine.set_strategy_engine(strategies)
+    day = cn_today()
+    repo = SimpleNamespace(get_name_map=lambda: {})
+    service = QuoteService()
+    service.set_app_state(SimpleNamespace(monitor_engine=engine, repo=repo))
+    monkeypatch.setattr(service, "get_enriched_today", lambda: (_quote_df(), day))
+    monkeypatch.setattr(service, "_inject_intraday_signals", lambda df, *_: df)
+    continuous = False
+    monkeypatch.setattr(service, "_is_continuous_trading", lambda: continuous)
+    monkeypatch.setattr(service, "_is_auction_strategy_window", lambda: not continuous)
+    for _ in range(2):
+        service._evaluate_monitors(pl.DataFrame(), None)
+    assert strategies.run.call_count == 2
+
+    continuous = True
+    for _ in range(2):
+        service._evaluate_monitors(pl.DataFrame(), None)
+    assert strategies.run.call_count == 3
+
+
 def test_matrix_strategy_monitor_reuses_live_matrix_and_updates_last_row():
     target = cn_today()
     start = target - timedelta(days=61)
@@ -216,7 +287,7 @@ class _MonitorWithUpdate:
     def has_asset_rules(self, asset_type: str) -> bool:
         return False
 
-    def evaluate(self, df, asset_type: str):
+    def evaluate(self, df, asset_type: str, **kwargs):
         assert asset_type == "stock"
         return []
 

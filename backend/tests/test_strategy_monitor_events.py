@@ -406,7 +406,7 @@ def test_quote_service_forwards_real_strategy_id(monkeypatch, tmp_path):
         def has_asset_rules(self, asset_type: str) -> bool:
             return False
 
-        def evaluate(self, df, asset_type: str):
+        def evaluate(self, df, asset_type: str, **kwargs):
             return [event]
 
         def consume_strategy_result_updates(self) -> bool:
